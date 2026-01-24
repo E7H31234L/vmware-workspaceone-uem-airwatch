@@ -1,0 +1,356 @@
+name: Security and Compliance Checks
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+
+jobs:
+  security-scan:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Setup PowerShell
+      uses: azure/powershell@v1
+      with:
+        azPSVersion: 'latest'
+        inlineScript: |
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+    
+    - name: Run PSScriptAnalyzer
+      run: |
+        Install-Module -Name PSScriptAnalyzer -Force
+        Get-ChildItem -Path . -Include "*.psm1" -Recurse | ForEach-Object {
+          Write-Host "Analyzing: $($_.FullName)"
+          Invoke-ScriptAnalyzer -Path $_.FullName -Severity Warning -Recurse -OutVariable violations
+          if ($violations) {
+            Write-Host "PSScriptAnalyzer violations found:"
+            $violations | Format-Table
+            exit 1
+          }
+        }
+    
+    - name: Check for hardcoded credentials
+      run: |
+        $dangerousPatterns = @(
+          'password\s*=\s*["''][^"''']+',
+          'api[_-]?key\s*=\s*["''][^"''']+',
+          'secret\s*=\s*["''][^"''']+',
+          'token\s*=\s*["''][^"''']+',
+          'client[_-]?secret\s*=\s*["''][^"''']+'
+        )
+        
+        $filesFound = @()
+        Get-ChildItem -Path . -Include "*.ps1", "*.psm1", "*.json" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          foreach ($pattern in $dangerousPatterns) {
+            if ($content -match $pattern) {
+              $filesFound += @{
+                File = $_.FullName
+                Pattern = $pattern
+                Line = ($content -split "`n" | Where-Object { $_ -match $pattern } | Select-Object -First 1).LineNumber
+              }
+            }
+          }
+        }
+        
+        if ($filesFound.Count -gt 0) {
+          Write-Host "🚨 Hardcoded credentials found:"
+          $filesFound | Format-Table
+          exit 1
+        }
+    
+    - name: Validate PowerShell script headers
+      run: |
+        $requiredHeaderFields = @(
+          'Author',
+          'Version',
+          'Date',
+          'Purpose',
+          'Security Notes'
+        )
+        
+        $filesWithIssues = @()
+        Get-ChildItem -Path . -Include "*.ps1", "*.psm1" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          $first20Lines = $content -split "`n" | Select-Object -First 20
+          $headerContent = $first20Lines -join "`n"
+          
+          $missingFields = @()
+          foreach ($field in $requiredHeaderFields) {
+            if ($headerContent -notmatch $field) {
+              $missingFields += $field
+            }
+          }
+          
+          if ($missingFields.Count -gt 0) {
+            $filesWithIssues += @{
+              File = $_.FullName
+              MissingFields = $missingFields
+            }
+          }
+        }
+        
+        if ($filesWithIssues.Count -gt 0) {
+          Write-Host "📋 Missing required header fields:"
+          $filesWithIssues | Format-Table
+          exit 1
+        }
+
+  code-quality:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Check PowerShell best practices
+      run: |
+        # Check for proper error handling
+        $filesWithoutErrorHandling = @()
+        Get-ChildItem -Path . -Include "*.ps1", "*.psm1" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          if ($content -notmatch 'try\s*{' -or $content -notmatch 'catch\s*{') {
+            $filesWithoutErrorHandling += $_.FullName
+          }
+        }
+        
+        if ($filesWithoutErrorHandling.Count -gt 0) {
+          Write-Host "⚠️ Files missing error handling:"
+          $filesWithoutErrorHandling | ForEach-Object { Write-Host "  $($_.FullName)" }
+        }
+        
+        # Check for proper parameter validation
+        $filesWithoutValidation = @()
+        Get-ChildItem -Path . -Include "*.ps1", "*.psm1" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          if ($content -notmatch 'Parameter\(') {
+            $filesWithoutValidation += $_.FullName
+          }
+        }
+        
+        if ($filesWithoutValidation.Count -gt 0) {
+          Write-Host "⚠️ Files missing parameter validation:"
+          $filesWithoutValidation | ForEach-Object { Write-Host "  $($_.FullName)" }
+        }
+    
+    - name: Validate configuration files
+      run: |
+        # Check JSON syntax
+        Get-ChildItem -Path . -Include "*.json" -Recurse | ForEach-Object {
+          try {
+            $null = $_ | Get-Content | ConvertFrom-Json
+            Write-Host "✅ Valid JSON: $($_.Name)"
+          }
+          catch {
+            Write-Host "❌ Invalid JSON: $($_.Name) - $($_.Exception.Message)"
+            exit 1
+          }
+        }
+        
+        # Check for security in configuration
+        Get-ChildItem -Path . -Include "*.json", "*.config" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          if ($content -match '(password|secret|key|token)' -and $content -match '"\s*:\s*["\'][^"''"]+') {
+            Write-Host "⚠️ Potential sensitive data in configuration: $($_.Name)"
+          }
+        }
+
+  documentation-check:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Check documentation completeness
+      run: |
+        $requiredFiles = @(
+          'README.md',
+          'SECURITY.md',
+          'LICENSE',
+          '.github/workflows/security-checks.yml'
+        )
+        
+        $missingFiles = @()
+        foreach ($file in $requiredFiles) {
+          if (-not (Test-Path $file)) {
+            $missingFiles += $file
+          }
+        }
+        
+        if ($missingFiles.Count -gt 0) {
+          Write-Host "📋 Missing required documentation:"
+          $missingFiles | ForEach-Object { Write-Host "  $($_.FullName)" }
+          exit 1
+        }
+        
+        # Check README quality
+        if (Test-Path 'README.md') {
+          $readmeContent = Get-Content 'README.md' -Raw
+          $requiredSections = @(
+            'Security Warning',
+            'Prerequisites',
+            'Installation',
+            'Usage',
+            'Documentation',
+            'License'
+          )
+          
+          $missingSections = @()
+          foreach ($section in $requiredSections) {
+            if ($readmeContent -notmatch $section) {
+              $missingSections += $section
+            }
+          }
+          
+          if ($missingSections.Count -gt 0) {
+            Write-Host "📋 README missing sections:"
+            $missingSections | ForEach-Object { Write-Host "  $($_.FullName)" }
+          }
+        }
+
+  compliance-check:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Check compliance features
+      run: |
+        # Check for audit logging
+        $hasAuditLogging = $false
+        Get-ChildItem -Path . -Include "*.psm1" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          if ($content -match 'Write-Log|Log-Airwatch|Compliance-Event') {
+            $hasAuditLogging = $true
+          }
+        }
+        
+        if (-not $hasAuditLogging) {
+          Write-Host "⚠️ No audit logging functionality found"
+        }
+        
+        # Check for credential encryption
+        $hasCredentialEncryption = $false
+        Get-ChildItem -Path . -Include "*.psm1" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          if ($content -match 'Protect-Data|DataProtection|ConvertTo-SecureString') {
+            $hasCredentialEncryption = $true
+          }
+        }
+        
+        if (-not $hasCredentialEncryption) {
+          Write-Host "⚠️ No credential encryption functionality found"
+        }
+        
+        # Check for input validation
+        $hasInputValidation = $false
+        Get-ChildItem -Path . -Include "*.psm1" -Recurse | ForEach-Object {
+          $content = Get-Content $_.FullName -Raw
+          if ($content -match 'Test-.*Id|Validate-.*|ValidateSet') {
+            $hasInputValidation = $true
+          }
+        }
+        
+        if (-not $hasInputValidation) {
+          Write-Host "⚠️ No input validation functionality found"
+        }
+        
+        Write-Host "✅ Compliance Check Results:"
+        Write-Host "  Audit Logging: $(if ($hasAuditLogging) { '✅' } else { '❌' })"
+        Write-Host "  Credential Encryption: $(if ($hasCredentialEncryption) { '✅' } else { '❌' })"
+        Write-Host "  Input Validation: $(if ($hasInputValidation) { '✅' } else { '❌' })"
+
+  integration-test:
+    runs-on: windows-latest
+    
+    if: github.event_name == 'pull_request'
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Setup test environment
+      run: |
+        # Create test configuration
+        New-Item -Path ".\test" -ItemType Directory -Force
+        $testConfig = @{
+          Version = "2.0"
+          Environments = @{
+            test = @{
+              ApiHost = "https://test.awmdm.com/api"
+              TokenUrl = "https://test.uemauth.vmwservices.com/connect/token"
+              Username = "test-admin@test.com"
+              IsEncrypted = $true
+              Description = "Test Environment"
+            }
+          }
+          Security = @{
+            RequireMultiFactor = $true
+            SessionTimeout = 30
+            AuditLogging = $true
+            RequireAdminApproval = $true
+          }
+          Logging = @{
+            Level = "INFO"
+            File = ".\test\operations.log"
+            MaxSizeMB = 100
+            RetentionDays = 90
+            StructuredLogging = $true
+          }
+        }
+        
+        $testConfig | ConvertTo-Json | Out-File -FilePath ".\test\config.json" -Encoding UTF8
+    
+    - name: Import modules and test
+      run: |
+        # Import modules
+        Import-Module ".\Airwatch-DeviceManagement.psm1" -Force
+        Import-Module ".\Airwatch-Configuration.psm1" -Force
+        Import-Module ".\Airwatch-Logging.psm1" -Force
+        
+        # Test configuration loading
+        try {
+          $config = Get-AirwatchConfiguration -ConfigPath ".\test\config.json"
+          Write-Host "✅ Configuration loading test passed"
+        }
+        catch {
+          Write-Host "❌ Configuration loading test failed: $($_.Exception.Message)"
+          exit 1
+        }
+        
+        # Test device ID validation
+        $validTests = @(
+          @{ DeviceId = "A1:B2:C3:D4:E5:F6"; SearchBy = "MacAddress"; Expected = $true },
+          @{ DeviceId = "123456789012345"; SearchBy = "SerialNumber"; Expected = $true },
+          @{ DeviceId = "4901542032375185"; SearchBy = "ImeiNumber"; Expected = $true },
+          @{ DeviceId = "abcdef1234567890abcdef1234567890"; SearchBy = "Udid"; Expected = $true },
+          @{ DeviceId = "INVALID-123"; SearchBy = "SerialNumber"; Expected = $false },
+          @{ DeviceId = "G1:H2:I3:J4:K5"; SearchBy = "MacAddress"; Expected = $false }
+        )
+        
+        $validationTests = @()
+        foreach ($test in $validTests) {
+          $result = Test-AirwatchDeviceId -DeviceId $test.DeviceId -SearchBy $test.SearchBy
+          if ($result -eq $test.Expected) {
+            $validationTests += @{ Test = "Device validation: $($test.DeviceId)"; Status = "✅ PASS" }
+          } else {
+            $validationTests += @{ Test = "Device validation: $($test.DeviceId)"; Status = "❌ FAIL" }
+          }
+        }
+        
+        $validationTests | Format-Table
+        
+        # Test logging functionality
+        try {
+          Initialize-AirwatchLogging -LogPath ".\test\operations.log"
+          Write-AirwatchLog -Message "Integration test logging" -Level INFO -Component "Test"
+          Write-Host "✅ Logging functionality test passed"
+        }
+        catch {
+          Write-Host "❌ Logging functionality test failed: $($_.Exception.Message)"
+          exit 1
+        }
+        
+        Write-Host "✅ All integration tests completed"

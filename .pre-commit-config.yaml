@@ -1,0 +1,234 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+      - id: check-executables-have-shebangs
+      - id: check-merge-conflict
+      - id: check-json
+
+  - repo: https://github.com/PowerShell/PSScriptAnalyzer
+    rev: 1.21.0
+    hooks:
+      - id: psscriptanalyzer
+        name: PSScriptAnalyzer
+        entry: powershell -Command "Invoke-ScriptAnalyzer -Path {files} -Severity Warning"
+        language: system
+        files: \.(ps1|psm1)$
+        pass_filenames: false
+
+  - repo: local
+    hooks:
+      - id: powershell-security-scan
+        name: PowerShell Security Scanner
+        entry: powershell
+        language: system
+        args:
+          - -Command
+          - |
+            $dangerousPatterns = @(
+              'password\s*=\s*["''][^"''']+',
+              'api[_-]?key\s*=\s*["''][^"''']+',
+              'secret\s*=\s*["''][^"''']+',
+              'token\s*=\s*["''][^"''']+',
+              'client[_-]?secret\s*=\s*["''][^"''']+'
+            )
+            
+            $files = $(git diff --cached --name-only --diff-filter=AM | Find-Str -Pattern "\.(ps1|psm1|json)$")
+            $securityIssues = @()
+            
+            foreach ($file in $files) {
+              if (Test-Path $file) {
+                $content = Get-Content $file -Raw
+                $lineNumber = 0
+                
+                $content -split "`n" | Where-Object { 
+                  $lineNumber++
+                  $line = $_
+                  foreach ($pattern in $dangerousPatterns) {
+                    if ($line -match $pattern) {
+                      $securityIssues += @{
+                        File = $file
+                        Line = $lineNumber
+                        Pattern = $pattern
+                        Content = $line.Trim()
+                      }
+                      break
+                    }
+                  }
+                }
+              }
+            }
+            
+            if ($securityIssues.Count -gt 0) {
+              Write-Host "🚨 SECURITY ISSUES FOUND:" -ForegroundColor Red
+              $securityIssues | ForEach-Object { 
+                Write-Host "File: $($_.File), Line: $($_.Line)" -ForegroundColor Red
+                Write-Host "Pattern: $($_.Pattern)" -ForegroundColor Yellow  
+                Write-Host "Content: $($_.Content)" -ForegroundColor Gray
+                Write-Host ""
+              }
+              exit 1
+            }
+        files: \.(ps1|psm1|json)$
+        pass_filenames: false
+
+      - id: powershell-header-check
+        name: PowerShell Header Validation
+        entry: powershell
+        language: system
+        args:
+          - -Command
+          - |
+            $requiredHeaderFields = @(
+              'Author', 'Version', 'Date', 'Purpose', 'Security Notes'
+            )
+            
+            $files = $(git diff --cached --name-only --diff-filter=AM | Find-Str -Pattern "\.(ps1|psm1)$")
+            $headerIssues = @()
+            
+            foreach ($file in $files) {
+              if (Test-Path $file) {
+                $content = Get-Content $file -Raw
+                $first30Lines = $content -split "`n" | Select-Object -First 30
+                $headerContent = $first30Lines -join "`n"
+                
+                $missingFields = @()
+                foreach ($field in $requiredHeaderFields) {
+                  if ($headerContent -notmatch $field) {
+                    $missingFields += $field
+                  }
+                }
+                
+                if ($missingFields.Count -gt 0) {
+                  $headerIssues += @{
+                    File = $file
+                    MissingFields = $missingFields
+                  }
+                }
+              }
+            }
+            
+            if ($headerIssues.Count -gt 0) {
+              Write-Host "📋 MISSING HEADER FIELDS:" -ForegroundColor Yellow
+              $headerIssues | ForEach-Object { 
+                Write-Host "File: $($_.File)" -ForegroundColor Yellow
+                Write-Host "Missing: $($_.MissingFields -join ', ')" -ForegroundColor Red
+                Write-Host ""
+              }
+              exit 1
+            }
+        files: \.(ps1|psm1)$
+        pass_filenames: true
+
+      - id: powershell-error-handling-check
+        name: PowerShell Error Handling Check
+        entry: powershell
+        language: system
+        args:
+          - -Command
+          - |
+            $files = $(git diff --cached --name-only --diff-filter=AM | Find-Str -Pattern "\.(ps1|psm1)$")
+            $errorHandlingIssues = @()
+            
+            foreach ($file in $files) {
+              if (Test-Path $file) {
+                $content = Get-Content $file -Raw
+                
+                # Check for try-catch blocks
+                if ($content -match 'function\s+\w+\s*\(' -and $content -notmatch 'try\s*{') {
+                  $errorHandlingIssues += @{
+                    File = $file
+                    Issue = "Function without try-catch block"
+                  }
+                }
+                
+                # Check for parameter validation
+                if ($content -match 'function\s+\w+\s*\(' -and $content -notmatch 'Parameter\s*\(') {
+                  $errorHandlingIssues += @{
+                    File = $file
+                    Issue = "Function without parameter validation"
+                  }
+                }
+                
+                # Check for Write-Error in catch blocks
+                if ($content -match 'catch\s*{' -and $content -notmatch 'Write-Error|Write-Warning') {
+                  $errorHandlingIssues += @{
+                    File = $file
+                    Issue = "Catch block without error handling"
+                  }
+                }
+              }
+            }
+            
+            if ($errorHandlingIssues.Count -gt 0) {
+              Write-Host "⚠️ ERROR HANDLING ISSUES:" -ForegroundColor Yellow
+              $errorHandlingIssues | ForEach-Object { 
+                Write-Host "File: $($_.File)" -ForegroundColor Yellow
+                Write-Host "Issue: $($_.Issue)" -ForegroundColor Red
+                Write-Host ""
+              }
+              exit 1
+            }
+        files: \.(ps1|psm1)$
+        pass_filenames: false
+
+      - id: documentation-check
+        name: Documentation Completeness Check
+        entry: powershell
+        language: system
+        args:
+          - -Command
+          - |
+            $requiredFiles = @(
+              'README.md',
+              'SECURITY.md', 
+              'LICENSE',
+              '.github/workflows/security-checks.yml'
+            )
+            
+            $missingFiles = @()
+            foreach ($file in $requiredFiles) {
+              if (-not (Test-Path $file)) {
+                $missingFiles += $file
+              }
+            }
+            
+            if ($missingFiles.Count -gt 0) {
+              Write-Host "📋 MISSING DOCUMENTATION:" -ForegroundColor Yellow
+              $missingFiles | ForEach-Object { 
+                Write-Host "File: $($_.FullName)" -ForegroundColor Red
+              }
+              exit 1
+            }
+            
+            # Check README for required sections
+            if (Test-Path 'README.md') {
+              $readmeContent = Get-Content 'README.md' -Raw
+              $requiredSections = @(
+                'Security Warning',
+                'Prerequisites', 
+                'Installation',
+                'Usage',
+                'License'
+              )
+              
+              $missingSections = @()
+              foreach ($section in $requiredSections) {
+                if ($readmeContent -notmatch $section) {
+                  $missingSections += $section
+                }
+              }
+              
+              if ($missingSections.Count -gt 0) {
+                Write-Host "📋 README MISSING SECTIONS:" -ForegroundColor Yellow
+                $missingSections | ForEach-Object { 
+                  Write-Host "Section: $($_.FullName)" -ForegroundColor Red
+                }
+                exit 1
+              }
+            }
+        files: ''
