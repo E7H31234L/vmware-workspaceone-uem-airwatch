@@ -2,6 +2,8 @@
 
 A comprehensive, **enterprise-grade PowerShell toolkit** for secure VMware WorkspaceONE UEM (Airwatch) administration. This toolkit provides **secure credential management**, **audit logging**, **compliance reporting**, and **device lifecycle management** for enterprise mobility environments.
 
+Project Board: https://github.com/users/E7H31234L/projects/6
+
 ## ⚠️ **ENTERPRISE SECURITY WARNING**
 
 > **FOR AUTHORIZED ENTERPRISE ADMINISTRATORS ONLY** - REQUIRES PROPER UEM CONSOLE ACCESS
